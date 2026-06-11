@@ -1,0 +1,64 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "3"
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-maxmirror}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-maxmirror}
+      POSTGRES_DB: ${POSTGRES_DB:-maxmirror}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-maxmirror} -d ${POSTGRES_DB:-maxmirror}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://maxmirror:maxmirror@db:5432/maxmirror}
+      MAX_BOT_TOKEN: ${MAX_BOT_TOKEN:?MAX_BOT_TOKEN is required}
+      MAX_API_BASE_URL: ${MAX_API_BASE_URL:-https://platform-api.max.ru}
+      MAX_WEBHOOK_SECRET: ${MAX_WEBHOOK_SECRET:-}
+    ports:
+      - "8088:8000"
+
+  tg-worker:
+    build: .
+    restart: unless-stopped
+    logging: *default-logging
+    command: python -m app.mirror_worker
+    healthcheck:
+      test: ["CMD", "python", "-c", "import time, pathlib, sys; age = time.time() - float(pathlib.Path('/srv/app/data/heartbeat').read_text()); sys.exit(0 if age < 120 else 1)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    volumes:
+      - tgdata:/srv/app/data
+
+volumes:
+  pgdata:
+  tgdata:

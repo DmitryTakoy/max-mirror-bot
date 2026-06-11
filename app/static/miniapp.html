@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Комментарии</title>
+<script src="https://st.max.ru/js/max-web-app.js"></script>
+<style>
+  :root {
+    --bg: #0f1117;
+    --card: #1a1d27;
+    --card-2: #222633;
+    --text: #e8eaf0;
+    --muted: #8b90a0;
+    --accent: #7c6cff;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f4f5f8;
+      --card: #ffffff;
+      --card-2: #eef0f5;
+      --text: #1b1e27;
+      --muted: #707686;
+      --accent: #6a5cff;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    padding: 14px 16px 10px;
+    font-weight: 700;
+    font-size: 17px;
+    flex: none;
+  }
+  header small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 2px; }
+  #list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .comment {
+    background: var(--card);
+    border-radius: 14px;
+    padding: 10px 12px;
+    max-width: 92%;
+    animation: pop .15s ease-out;
+  }
+  .comment.mine { align-self: flex-end; background: var(--card-2); }
+  @keyframes pop { from { transform: translateY(4px); opacity: 0; } }
+  .author { font-size: 12.5px; font-weight: 600; color: var(--accent); margin-bottom: 2px; }
+  .text { font-size: 14.5px; line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
+  .time { font-size: 10.5px; color: var(--muted); text-align: right; margin-top: 4px; }
+  .empty, .error {
+    color: var(--muted);
+    text-align: center;
+    margin-top: 40px;
+    font-size: 14px;
+    padding: 0 24px;
+  }
+  footer {
+    flex: none;
+    display: flex;
+    gap: 8px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: var(--card);
+  }
+  textarea {
+    flex: 1;
+    resize: none;
+    border: none;
+    outline: none;
+    background: var(--card-2);
+    color: var(--text);
+    border-radius: 12px;
+    padding: 10px 12px;
+    font-size: 14.5px;
+    font-family: inherit;
+    max-height: 110px;
+  }
+  button {
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    border-radius: 12px;
+    width: 44px;
+    flex: none;
+    font-size: 18px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: .5; }
+</style>
+</head>
+<body>
+<header>Комментарии<small id="subtitle">к посту</small></header>
+<div id="list"><div class="empty" id="status">Загрузка…</div></div>
+<footer>
+  <textarea id="input" rows="1" placeholder="Написать комментарий…"></textarea>
+  <button id="send" disabled>➤</button>
+</footer>
+<script>
+(function () {
+  "use strict";
+
+  function getInitData() {
+    if (window.WebApp && window.WebApp.initData) return window.WebApp.initData;
+    // launch params are also passed in the URL fragment: #WebAppData=...
+    var hash = new URLSearchParams(location.hash.slice(1));
+    return hash.get("WebAppData") || "";
+  }
+
+  function getThread() {
+    var unsafe = window.WebApp && window.WebApp.initDataUnsafe;
+    if (unsafe && unsafe.start_param) {
+      var sp = unsafe.start_param;
+      if (typeof sp === "string") return sp;
+      if (typeof sp === "object") return sp.startParam || sp.start_param || sp.value || "";
+    }
+    var qs = new URLSearchParams(location.search);
+    var fromQuery = qs.get("WebAppStartParam") || qs.get("startapp") || qs.get("thread");
+    if (fromQuery) return fromQuery;
+    var hash = new URLSearchParams(location.hash.slice(1));
+    return hash.get("WebAppStartParam") || "";
+  }
+
+  var initData = getInitData();
+  var thread = getThread();
+  var listEl = document.getElementById("list");
+  var statusEl = document.getElementById("status");
+  var inputEl = document.getElementById("input");
+  var sendEl = document.getElementById("send");
+  var myId = null;
+  try {
+    var unsafe = window.WebApp && window.WebApp.initDataUnsafe;
+    if (unsafe && unsafe.user) myId = unsafe.user.id || unsafe.user.user_id;
+  } catch (e) {}
+
+  if (!thread) {
+    statusEl.className = "error";
+    statusEl.textContent = "Откройте комментарии по кнопке под постом в канале.";
+    inputEl.disabled = true;
+    sendEl.disabled = true;
+    return;
+  }
+
+  function api(path, options) {
+    options = options || {};
+    options.headers = Object.assign(
+      { "X-Init-Data": initData, "Content-Type": "application/json" },
+      options.headers || {}
+    );
+    return fetch(path, options).then(function (r) {
+      if (!r.ok) {
+        return r.json().then(function (data) {
+          throw new Error(typeof data.detail === "string" ? data.detail : "HTTP " + r.status);
+        }, function () { throw new Error("HTTP " + r.status); });
+      }
+      return r.json();
+    });
+  }
+
+  function fmtTime(iso) {
+    var d = new Date(iso);
+    return d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) +
+      " " + d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  }
+
+  var rendered = {};
+  function render(comments) {
+    if (statusEl) { statusEl.remove(); statusEl = null; }
+    var added = false;
+    comments.forEach(function (c) {
+      if (rendered[c.id]) return;
+      rendered[c.id] = true;
+      added = true;
+      var div = document.createElement("div");
+      div.className = "comment" + (myId && c.max_user_id === myId ? " mine" : "");
+      var author = document.createElement("div");
+      author.className = "author";
+      author.textContent = c.author_name;
+      var text = document.createElement("div");
+      text.className = "text";
+      text.textContent = c.text;
+      var time = document.createElement("div");
+      time.className = "time";
+      time.textContent = fmtTime(c.created_at);
+      div.appendChild(author); div.appendChild(text); div.appendChild(time);
+      listEl.appendChild(div);
+    });
+    if (!Object.keys(rendered).length && !document.querySelector(".empty")) {
+      var empty = document.createElement("div");
+      empty.className = "empty";
+      empty.id = "empty";
+      empty.textContent = "Пока нет комментариев — будьте первым!";
+      listEl.appendChild(empty);
+    }
+    if (added) {
+      var emptyEl = document.getElementById("empty");
+      if (emptyEl && Object.keys(rendered).length) emptyEl.remove();
+      listEl.scrollTop = listEl.scrollHeight;
+    }
+  }
+
+  function load() {
+    api("/api/comments?thread=" + encodeURIComponent(thread))
+      .then(render)
+      .catch(function (e) {
+        if (statusEl) {
+          statusEl.className = "error";
+          statusEl.textContent = "Не удалось загрузить комментарии (" + e.message + ")";
+        }
+      });
+  }
+
+  sendEl.disabled = false;
+  inputEl.addEventListener("input", function () {
+    inputEl.style.height = "auto";
+    inputEl.style.height = Math.min(inputEl.scrollHeight, 110) + "px";
+  });
+
+  function send() {
+    var text = inputEl.value.trim();
+    if (!text) return;
+    sendEl.disabled = true;
+    api("/api/comments", {
+      method: "POST",
+      body: JSON.stringify({ thread: thread, text: text })
+    }).then(function (c) {
+      inputEl.value = "";
+      inputEl.style.height = "auto";
+      render([c]);
+    }).catch(function (e) {
+      alert(e.message || "Не удалось отправить комментарий");
+    }).finally(function () {
+      sendEl.disabled = false;
+      inputEl.focus();
+    });
+  }
+
+  sendEl.addEventListener("click", send);
+  inputEl.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+
+  load();
+  setInterval(load, 5000);
+})();
+</script>
+</body>
+</html>
