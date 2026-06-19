@@ -53,6 +53,15 @@ class SyncProject(Base):
     )
     telegram_channel: Mapped[str | None] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(32), default="awaiting_telegram")
+    # Setup wizard sub-step while status == "configuring":
+    # "backfill" | "backfill_custom" | "features" | None
+    setup_step: Mapped[str | None] = mapped_column(String(32))
+    # How many last posts to import on first connect
+    backfill_limit: Mapped[int] = mapped_column(default=10)
+    # Per-project feature toggles, chosen in the setup wizard
+    mirror_posts: Mapped[bool] = mapped_column(Boolean, default=True)
+    comments_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    polls_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

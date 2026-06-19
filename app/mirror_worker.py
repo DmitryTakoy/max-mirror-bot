@@ -177,6 +177,13 @@ class MirrorWorker:
     async def mirror_group(self, info: dict, messages: list[Message]) -> None:
         """Mirror one TG post or one album as a single MAX message."""
         if len(messages) == 1 and messages[0].poll is not None:
+            if not info.get("polls_enabled", True):
+                logger.info(
+                    "Skipping TG poll %s from @%s: polls disabled",
+                    messages[0].id,
+                    info["username"],
+                )
+                return
             if await self.mirror_tg_poll(info, messages[0]):
                 return
 
@@ -196,9 +203,10 @@ class MirrorWorker:
             return
 
         thread_key = f"p{info['project_id']}-{messages[0].id}"
-        keyboard = self.comments_keyboard(thread_key)
-        if keyboard:
-            attachments = attachments + [keyboard]
+        if info.get("comments_enabled", True):
+            keyboard = self.comments_keyboard(thread_key)
+            if keyboard:
+                attachments = attachments + [keyboard]
 
         try:
             result = await max_client.send_message_to_channel(
@@ -419,12 +427,16 @@ class MirrorWorker:
                 ).all()
             )
 
+        fresh = not mapped_ids
+        # Fresh project: import the chosen number of latest posts. Existing
+        # project: catch up on anything missed while the worker was down.
+        fetch_limit = info.get("backfill_limit", BACKFILL_LIMIT) if fresh else CATCHUP_LIMIT
+        if fetch_limit <= 0:
+            return
         recent = [
-            m async for m in self.client.iter_messages(entity, limit=CATCHUP_LIMIT)
+            m async for m in self.client.iter_messages(entity, limit=fetch_limit)
         ]
         messages = [m for m in recent if m.id not in mapped_ids]
-        if not mapped_ids:
-            messages = messages[:BACKFILL_LIMIT]
         if not messages:
             return
         messages.reverse()  # oldest first
@@ -484,34 +496,48 @@ class MirrorWorker:
                     continue
                 self._entities[username] = entity
             peer_id = utils.get_peer_id(entity)
-
-            # No negative caching: the owner may link a discussion group later
-            discussion_peer = self._discussion_of.get(username)
-            if discussion_peer is None:
-                discussion_peer = await self.find_discussion(username, entity)
-                if discussion_peer is not None:
-                    self._discussion_of[username] = discussion_peer
             info = {
                 "project_id": project.id,
                 "max_chat_id": connection.chat_id,
                 "username": username,
+                "mirror_posts": project.mirror_posts,
+                "comments_enabled": project.comments_enabled,
+                "polls_enabled": project.polls_enabled,
+                "backfill_limit": project.backfill_limit,
             }
-            new_watched.setdefault(peer_id, []).append(info)
-            if discussion_peer is not None:
-                new_discussions.setdefault(discussion_peer, []).append(info)
+
+            if project.mirror_posts:
+                new_watched.setdefault(peer_id, []).append(info)
+
+            if project.comments_enabled:
+                # No negative caching: the owner may link a discussion group later
+                discussion_peer = self._discussion_of.get(username)
+                if discussion_peer is None:
+                    discussion_peer = await self.find_discussion(username, entity)
+                    if discussion_peer is not None:
+                        self._discussion_of[username] = discussion_peer
+                if discussion_peer is not None:
+                    new_discussions.setdefault(discussion_peer, []).append(info)
+
             if project.id not in self._backfilled:
                 logger.info(
-                    "Watching @%s (tg id %s) -> MAX chat %s (project %s)",
+                    "Watching @%s (tg id %s) -> MAX chat %s (project %s, "
+                    "posts=%s comments=%s polls=%s backfill=%s)",
                     username,
                     peer_id,
                     connection.chat_id,
                     project.id,
+                    project.mirror_posts,
+                    project.comments_enabled,
+                    project.polls_enabled,
+                    project.backfill_limit,
                 )
                 self._backfilled.add(project.id)
-                try:
-                    await self.backfill(info, entity)
-                except Exception:
-                    logger.exception("Backfill failed for @%s", username)
+                if project.mirror_posts:
+                    try:
+                        await self.backfill(info, entity)
+                    except Exception:
+                        logger.exception("Backfill failed for @%s", username)
         self.watched = new_watched
         self.discussions = new_discussions
 

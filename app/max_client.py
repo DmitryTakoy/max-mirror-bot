@@ -116,6 +116,28 @@ class MaxClient:
         response.raise_for_status()
         return response.json()
 
+    async def edit_message_keyboard(
+        self, message_id: str, text: str, buttons: Buttons
+    ) -> dict[str, Any]:
+        """Edit a message's text and inline keyboard in one call."""
+        body: dict[str, Any] = {
+            "text": text,
+            "attachments": [
+                {"type": "inline_keyboard", "payload": {"buttons": buttons}}
+            ],
+        }
+        response = await self._client.put(
+            "/messages", params={"message_id": message_id}, json=body
+        )
+        if response.is_error:
+            logger.error(
+                "MAX API PUT /messages (keyboard) failed (%s): %s",
+                response.status_code,
+                response.text,
+            )
+        response.raise_for_status()
+        return response.json()
+
     async def edit_message_attachments(
         self, message_id: str, attachments: list[dict[str, Any]]
     ) -> dict[str, Any]:

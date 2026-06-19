@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.models import Comment
+from app.models import Comment, SyncProject
 from app.services import faq as faq_service
 from app.services.initdata import extract_user, validate_init_data
 from app.services.moderation import ModerationError, moderate_comment
@@ -64,6 +64,21 @@ def _check_thread(thread: str) -> str:
     return thread
 
 
+async def _ensure_comments_enabled(session: AsyncSession, thread: str) -> None:
+    """403 if the project that owns this thread has comments disabled."""
+    try:
+        project_id = int(thread.split("-")[0][1:])
+    except ValueError:
+        return
+    enabled = await session.scalar(
+        select(SyncProject.comments_enabled).where(SyncProject.id == project_id)
+    )
+    if enabled is False:
+        raise HTTPException(
+            status_code=403, detail="Комментарии отключены для этого канала."
+        )
+
+
 def _to_out(comment: Comment) -> CommentOut:
     return CommentOut(
         id=comment.id,
@@ -87,6 +102,7 @@ async def list_comments(
 ) -> list[CommentOut]:
     _require_auth(x_init_data)
     _check_thread(thread)
+    await _ensure_comments_enabled(session, thread)
     comments = await session.scalars(
         select(Comment).where(Comment.thread_key == thread).order_by(Comment.id)
     )
@@ -101,6 +117,7 @@ async def create_comment(
 ) -> CommentOut:
     user = _require_auth(x_init_data)
     _check_thread(body.thread)
+    await _ensure_comments_enabled(session, body.thread)
 
     max_user_id = int(user["user_id"])
     text = body.text.strip()
